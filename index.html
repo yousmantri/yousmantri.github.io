@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="color-scheme" content="dark">
+  <title>蓝牙灯控制</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --card: #151f32;
+      --border: #26344d;
+      --text: #e6edf7;
+      --muted: #8aa0bf;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(1200px 600px at 50% -100px, #1e293b, var(--bg));
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+    }
+    main {
+      width: 100%;
+      max-width: 420px;
+      padding: 20px 16px calc(24px + env(safe-area-inset-bottom));
+    }
+    h1 { font-size: 22px; text-align: center; margin: 8px 0 20px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .status-row { display: flex; align-items: center; font-size: 15px; }
+    .dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--muted); display: inline-block; margin-right: 8px;
+      flex: none;
+    }
+    .dot.connecting { background: var(--warn); animation: pulse 1s infinite; }
+    .dot.connected  { background: var(--ok); }
+    .dot.error, .dot.disconnected { background: var(--danger); }
+    @keyframes pulse { 50% { opacity: .25; } }
+    #device-name { color: var(--muted); font-size: 13px; margin-top: 6px; min-height: 16px; }
+
+    button {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #1f2b49;
+      color: var(--text);
+      padding: 13px 16px;
+      font-size: 16px;
+      min-height: 48px;
+      width: 100%;
+      margin-top: 12px;
+      touch-action: manipulation;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      cursor: pointer;
+    }
+    button:active { transform: scale(.98); }
+    button:disabled { opacity: .35; cursor: default; transform: none; }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #082f49;
+      font-weight: 700;
+    }
+    .row { display: flex; gap: 12px; }
+    .row button { flex: 1; }
+
+    #light-card { text-align: center; }
+    #light-state { font-size: 17px; margin-bottom: 4px; }
+    .big-btn {
+      width: 150px; height: 150px;
+      border-radius: 50%;
+      margin: 14px auto 6px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 20px; font-weight: 700;
+      background: #1f2b49;
+      border: 2px solid var(--border);
+      box-shadow: 0 6px 24px rgba(0, 0, 0, .35);
+      transition: background .25s, box-shadow .25s, border-color .25s;
+    }
+    body.light-on .big-btn {
+      background: radial-gradient(circle at 50% 35%, #fde68a, #f59e0b);
+      color: #451a03;
+      border-color: var(--warn);
+      box-shadow: 0 0 44px rgba(251, 191, 36, .45);
+    }
+    #btn-refresh {
+      background: transparent;
+      color: var(--muted);
+      font-size: 14px;
+      min-height: 40px;
+      padding: 8px;
+    }
+
+    #banner {
+      background: rgba(248, 113, 113, .12);
+      border: 1px solid var(--danger);
+      color: #fecaca;
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-size: 14px;
+      line-height: 1.5;
+      margin-bottom: 16px;
+    }
+
+    details { font-size: 13px; color: var(--muted); }
+    summary { cursor: pointer; }
+    #log {
+      white-space: pre-wrap;
+      word-break: break-all;
+      max-height: 180px;
+      overflow-y: auto;
+      font-size: 12px;
+      line-height: 1.6;
+      margin: 8px 0 0;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>💡 蓝牙灯控制</h1>
+
+    <div id="banner" hidden></div>
+
+    <section class="card">
+      <div class="status-row">
+        <span id="status-dot" class="dot"></span>
+        <span id="status-text">未连接</span>
+      </div>
+      <div id="device-name"></div>
+      <button id="btn-connect" class="primary">🔗 连接设备</button>
+    </section>
+
+    <section class="card" id="light-card">
+      <div id="light-state">❔ 状态未知</div>
+      <button id="btn-toggle" class="big-btn" disabled>切换</button>
+      <div class="row">
+        <button id="btn-on" disabled>开灯</button>
+        <button id="btn-off" disabled>关灯</button>
+      </div>
+      <button id="btn-refresh" disabled>🔄 读取当前状态</button>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary>运行日志</summary>
+        <pre id="log"></pre>
+      </details>
+    </section>
+  </main>
+
+<script>
+(() => {
+  'use strict';
+
+  // ===== 以下 UUID / 命令必须与 ESP32 端 main.py 保持一致 =====
+  const SERVICE_UUID = '19b10000-e8f2-537e-4f6c-d104768a1214';
+  const CHAR_UUID    = '19b10001-e8f2-537e-4f6c-d104768a1214';
+  const NAME_PREFIX  = 'MP-LED';   // ESP32 广播名（main.py 里的 DEVICE_NAME）
+
+  const CMD_ON     = new Uint8Array([0x01]); // 原始字节 0x01（ESP32 也接受文本 'on'）
+  const CMD_OFF    = new Uint8Array([0x00]); // 原始字节 0x00（ESP32 也接受文本 'off'）
+  const CMD_TOGGLE = new Uint8Array([0x03]); // 原始字节 0x03（ESP32 也接受文本 'toggle'）
+
+  const $ = (id) => document.getElementById(id);
+  const btnConnect = $('btn-connect'), btnOn = $('btn-on'), btnOff = $('btn-off'),
+        btnToggle = $('btn-toggle'), btnRefresh = $('btn-refresh');
+  const statusDot = $('status-dot'), statusText = $('status-text'),
+        deviceNameEl = $('device-name'), lightStateEl = $('light-state'),
+        logEl = $('log'), bannerEl = $('banner');
+
+  let device = null;        // BluetoothDevice，保留它以便重连
+  let gattServer = null;
+  let lightChar = null;     // 非空表示已连接
+  let lightOn = false;
+  let notifySupported = false;
+  let connecting = false;
+  let manualDisconnect = false;
+  let reconnectTimer = null;
+
+  // ---------------- 界面工具 ----------------
+
+  function log(msg) {
+    const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    logEl.textContent = '[' + t + '] ' + msg + '\n' + logEl.textContent;
+    if (logEl.textContent.length > 4000) {
+      logEl.textContent = logEl.textContent.slice(0, 4000);
+    }
+  }
+
+  function setConn(cls, text) {
+    statusDot.className = 'dot ' + cls;
+    statusText.textContent = text;
+  }
+
+  function updateUI() {
+    const connected = !!lightChar;
+    btnOn.disabled = btnOff.disabled = btnToggle.disabled = btnRefresh.disabled = !connected;
+    btnConnect.textContent = connected ? '⏻ 断开连接'
+                              : (device ? '🔁 重新连接' : '🔗 连接设备');
+    btnConnect.disabled = connecting;
+    lightStateEl.textContent = connected ? (lightOn ? '💡 灯：亮' : '🌙 灯：灭')
+                                         : '❔ 状态未知';
+    document.body.classList.toggle('light-on', connected && lightOn);
+  }
+
+  function showBanner(msg) {
+    bannerEl.textContent = msg;
+    bannerEl.hidden = false;
+  }
+
+  // ---------------- 环境检查 ----------------
+
+  if (!window.isSecureContext) {
+    showBanner('⚠️ 当前页面不是 https:// 环境，浏览器不允许使用蓝牙。请把本文件部署到 GitHub Pages 等 https 站点后用手机打开。');
+  } else if (!('bluetooth' in navigator)) {
+    showBanner('⚠️ 当前浏览器不支持 Web Bluetooth。请用 Android 手机的 Chrome / Edge 打开（iPhone 的 Safari 暂不支持）。');
+  }
+
+  // ---------------- 连接 / 断开 ----------------
+
+  async function pickAndConnect() {
+    try {
+      device = await navigator.bluetooth.requestDevice({
+        // 按广播名或服务 UUID 过滤，两个条件满足其一即可
+        filters: [{ namePrefix: NAME_PREFIX }, { services: [SERVICE_UUID] }],
+        optionalServices: [SERVICE_UUID],
+      });
+    } catch (e) {
+      if (e.name === 'NotFoundError') {
+        log('未搜索到设备：请确认 ESP32 程序正在运行，且没有被其他手机（如 nRF Connect）占用');
+      } else if (e.name !== 'NotAllowedError') {
+        log('扫描失败：' + e.message);
+      }
+      return; // NotAllowedError 表示用户在弹窗里点了取消
+    }
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+    log('已选择设备：' + (device.name || '(未知名称)'));
+    await connectGATT();
+  }
+
+  async function connectGATT() {
+    if (connecting || lightChar) return;
+    connecting = true;
+    setConn('connecting', '连接中…');
+    updateUI();
+    try {
+      gattServer = await device.gatt.connect();
+      const service = await gattServer.getPrimaryService(SERVICE_UUID);
+      lightChar = await service.getCharacteristic(CHAR_UUID);
+
+      // 订阅灯状态通知（收不到也不影响开关灯，可手动读取）
+      try {
+        await lightChar.startNotifications();
+        lightChar.addEventListener('characteristicvaluechanged', onNotify);
+        notifySupported = true;
+        log('已订阅灯状态通知');
+      } catch (e) {
+        notifySupported = false;
+        log('订阅通知失败，可用「读取当前状态」手动刷新');
+      }
+
+      deviceNameEl.textContent = device.name || '';
+      setConn('connected', '已连接');
+      log('连接成功');
+      await readState();
+    } catch (e) {
+      lightChar = null;
+      gattServer = null;
+      setConn('error', '连接失败');
+      log('连接失败：' + e.message + '（若 ESP32 正被其他手机连接，请先断开它）');
+    } finally {
+      connecting = false;
+      updateUI();
+    }
+  }
+
+  function onDisconnected() {
+    lightChar = null;
+    gattServer = null;
+    notifySupported = false;
+    setConn('disconnected', '已断开');
+    log('连接已断开');
+    updateUI();
+    if (!manualDisconnect) scheduleReconnect(1);
+    manualDisconnect = false;
+  }
+
+  // 意外断开后自动重连（ESP32 断开后会重新广播，一般能连回去）
+  function scheduleReconnect(attempt) {
+    if (attempt > 5 || !device) return;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(async () => {
+      if (lightChar || connecting) return;
+      log('尝试自动重连（第 ' + attempt + ' 次）…');
+      await connectGATT();
+      if (!lightChar) scheduleReconnect(attempt + 1);
+    }, 2000);
+  }
+
+  // ---------------- 读写灯状态 ----------------
+
+  function decodeState(dataView) {
+    // 兼容两种编码：原始字节 0x01/0x00，或 ASCII '1'/'0'（0x31/0x30）
+    const b = dataView.getUint8(0);
+    return b === 0x01 || b === 0x31;
+  }
+
+  function onNotify(ev) {
+    lightOn = decodeState(ev.target.value);
+    log('收到通知：灯' + (lightOn ? '亮' : '灭'));
+    updateUI();
+  }
+
+  async function readState() {
+    if (!lightChar) return;
+    try {
+      const v = await lightChar.readValue();
+      lightOn = decodeState(v);
+      log('当前状态：灯' + (lightOn ? '亮' : '灭'));
+    } catch (e) {
+      log('读取失败：' + e.message);
+    }
+    updateUI();
+  }
+
+  async function send(cmd, label, optimisticState) {
+    if (!lightChar) return;
+    try {
+      await lightChar.writeValue(cmd);
+      log('已发送：' + label);
+      // 乐观更新界面；如果订阅了通知，ESP32 的回推会再次确认/纠正
+      lightOn = optimisticState;
+    } catch (e) {
+      log('发送失败：' + e.message);
+    }
+    updateUI();
+  }
+
+  // ---------------- 事件绑定 ----------------
+
+  btnConnect.addEventListener('click', () => {
+    if (lightChar) {
+      manualDisconnect = true;
+      clearTimeout(reconnectTimer);
+      try { gattServer.disconnect(); } catch (e) { /* 忽略 */ }
+      return; // 清理工作交给 gattserverdisconnected 事件
+    }
+    if (device) connectGATT();
+    else pickAndConnect();
+  });
+
+  btnOn.addEventListener('click',     () => send(CMD_ON,     '开灯', true));
+  btnOff.addEventListener('click',    () => send(CMD_OFF,    '关灯', false));
+  btnToggle.addEventListener('click', () => send(CMD_TOGGLE, '切换', !lightOn));
+  btnRefresh.addEventListener('click', readState);
+
+  updateUI();
+})();
+</script>
+</body>
+</html>
